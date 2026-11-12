@@ -219,7 +219,7 @@ def main():
         return
 
     df_final = df_final.reindex(columns=LEDGER_COLUMNS, fill_value="")
-    df_final = df_final.sort_values(by='date', ascending=False).reset_index(drop=True)
+    df_final = df_final.sort_values(by=['date', 'time'], ascending=False).reset_index(drop=True)
 
     save_to_google_sheet(worksheet, df_final)
     print(f"✔️ Google Sheet tab '{current_month_str}' synchronized successfully.")
