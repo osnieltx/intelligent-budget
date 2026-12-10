@@ -9,8 +9,7 @@ on:
       - 'requirements.txt'
       - '.github/workflows/**'
   schedule:
-    # Runs twice a day: 12:00 and 18:00 BRT
-    - cron: '0 12,18 * * *'
+    - cron: '0 2 * * *'
   workflow_dispatch: # Allows triggering manually from GitHub UI
 
 jobs:
