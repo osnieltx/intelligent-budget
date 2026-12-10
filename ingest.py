@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 import calendar
 from zoneinfo import ZoneInfo
@@ -67,15 +68,95 @@ def auto_categorize_transaction(description, pluggy_category, rules):
 # ==========================================
 # API CLIENT FUNCTIONS
 # ==========================================
+PLUGGY_BASE_URL = "https://api.pluggy.ai"
+
 def get_auth_token(client_id, client_secret):
-    url = "https://api.pluggy.ai/auth"
+    url = f"{PLUGGY_BASE_URL}/auth"
     payload = {"clientId": client_id, "clientSecret": client_secret}
     response = requests.post(url, json=payload)
     response.raise_for_status()
     return response.json().get('apiKey')
 
+def get_item_ids_for_accounts(api_key, account_ids):
+    """Resolve unique Pluggy item IDs for the given account IDs."""
+    headers = {"X-API-KEY": api_key}
+    item_ids = []
+    for account_id in account_ids:
+        if not account_id:
+            continue
+        try:
+            response = requests.get(f"{PLUGGY_BASE_URL}/accounts/{account_id}", headers=headers)
+            response.raise_for_status()
+            item_id = response.json().get("itemId")
+            if item_id and item_id not in item_ids:
+                item_ids.append(item_id)
+        except requests.RequestException as exc:
+            print(f"Warning: could not resolve itemId for account {account_id}: {exc}")
+    return item_ids
+
+def trigger_item_refresh(api_key, item_id):
+    """Trigger an async sync for a Pluggy item and return its status (or None on error)."""
+    headers = {"X-API-KEY": api_key}
+    try:
+        response = requests.patch(f"{PLUGGY_BASE_URL}/items/{item_id}", headers=headers, json={})
+        if response.status_code == 409:
+            # 409 ITEM_ALREADY_UPDATING: a sync is already in flight, so poll it.
+            return "UPDATING"
+        if not response.ok:
+            print(f"Warning: refresh for item {item_id} returned {response.status_code}: {response.text}")
+            return None
+        return response.json().get("status")
+    except requests.RequestException as exc:
+        print(f"Warning: failed to trigger refresh for item {item_id}: {exc}")
+        return None
+
+def wait_for_items_refresh(api_key, item_ids, poll_interval=5, timeout=180):
+    """Poll Pluggy items until none remain UPDATING or timeout is reached."""
+    headers = {"X-API-KEY": api_key}
+    pending = list(item_ids)
+    deadline = time.monotonic() + timeout
+
+    while pending and time.monotonic() < deadline:
+        time.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
+        still_pending = []
+        for item_id in pending:
+            try:
+                response = requests.get(f"{PLUGGY_BASE_URL}/items/{item_id}", headers=headers)
+                response.raise_for_status()
+                status = response.json().get("status")
+            except requests.RequestException as exc:
+                print(f"Warning: failed to poll item {item_id}: {exc}")
+                still_pending.append(item_id)
+                continue
+
+            if status == "UPDATING":
+                still_pending.append(item_id)
+            else:
+                print(f"Item {item_id} refresh finished with status: {status}")
+        pending = still_pending
+
+    for item_id in pending:
+        print(f"Warning: timed out waiting for item {item_id} refresh after {timeout}s; proceeding anyway.")
+
+def refresh_accounts(api_key, account_ids, poll_interval=5, timeout=180):
+    """Refresh all Pluggy items backing the given accounts before fetching transactions."""
+    item_ids = get_item_ids_for_accounts(api_key, account_ids)
+    if not item_ids:
+        return
+
+    updating_items = []
+    for item_id in item_ids:
+        status = trigger_item_refresh(api_key, item_id)
+        if status == "UPDATING":
+            updating_items.append(item_id)
+        elif status is not None:
+            print(f"Item {item_id} refresh status: {status}")
+
+    if updating_items:
+        wait_for_items_refresh(api_key, updating_items, poll_interval=poll_interval, timeout=timeout)
+
 def fetch_transactions_from_api(api_key, account_id, start_date, end_date):
-    url = "https://api.pluggy.ai/transactions"
+    url = f"{PLUGGY_BASE_URL}/transactions"
     headers = {"X-API-KEY": api_key}
     params = {"accountId": account_id, "from": start_date, "to": end_date}
 
@@ -174,6 +255,8 @@ def main():
 
     print("Authenticating with Pluggy...")
     api_key = get_auth_token(CLIENT_ID, CLIENT_SECRET)
+    print("Refreshing Pluggy connections...")
+    refresh_accounts(api_key, [ACCOUNT_ID, CREDIT_CARD_ID])
     print(f"Fetching transactions starting from {first_of_month}...")
 
     checking_txs = fetch_transactions_from_api(api_key, ACCOUNT_ID, first_of_month, last_of_month)
